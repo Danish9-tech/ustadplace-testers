@@ -1,0 +1,87 @@
+name: OpenRouter quota and probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe_models:
+        description: "Skip probe if false (check quota only)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check OpenRouter free quota and probe vision models
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          DO_PROBE: ${{ inputs.probe_models }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+
+          key = os.environ.get("LLM_API_KEY", "").strip()
+          if not key:
+              print("ERROR: LLM_API_KEY secret is empty")
+              sys.exit(1)
+
+          def req(method, url, body=None, anthropic=False):
+              headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+              if anthropic:
+                  headers["anthropic-version"] = "2023-06-01"
+                  headers["x-api-key"] = key
+              data = json.dumps(body).encode() if body is not None else None
+              r = urllib.request.Request(url, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(r, timeout=30) as resp:
+                      return resp.status, json.loads(resp.read().decode() or "{}")
+              except urllib.error.HTTPError as e:
+                  return e.code, {}
+              except Exception:
+                  return 0, {}
+
+          st, info = req("GET", "https://openrouter.ai/api/v1/key")
+          data = info.get("data", {}) if isinstance(info, dict) else {}
+          print(f"key_http_status={st}")
+          fdr = data.get("free_model_daily_requests")
+          if isinstance(fdr, dict):
+              used = fdr.get("used")
+              rem = fdr.get("remaining")
+              lim = fdr.get("limit")
+              print(f"free_model_daily_requests: used={used} remaining={rem} limit={lim}")
+          else:
+              # Fallback summary fields (never print key/label/hash)
+              safe = {k: data.get(k) for k in ("limit", "limit_remaining", "usage_daily", "is_free_tier") if k in data}
+              print(f"key_quota_summary={json.dumps(safe)}")
+              rem = None
+
+          if isinstance(rem, (int, float)) and rem < 20:
+              print("STOP: remaining < 20; wait until 00:00 UTC (5:00 AM PKT) reset.")
+              sys.exit(0)
+
+          if os.environ.get("DO_PROBE", "true").lower() != "true":
+              print("probe_skipped=true")
+              sys.exit(0)
+
+          for model in ["nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free"]:
+              pst, _ = req(
+                  "POST",
+                  "https://openrouter.ai/api/v1/messages",
+                  body={
+                      "model": model,
+                      "max_tokens": 16,
+                      "messages": [{"role": "user", "content": "ok"}],
+                  },
+                  anthropic=True,
+              )
+              print(f"probe model={model} http_status={pst}")
+              if pst == 200:
+                  print(f"WINNER={model}")
+                  sys.exit(0)
+
+          print("WINNER=NONE")
+          PY
