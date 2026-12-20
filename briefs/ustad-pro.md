@@ -6,6 +6,12 @@ This brief adapts the goal to the UstadPlace Pro technician app (`pk.ustadplace.
 ## What the app is
 Technician dispatch app for UstadPlace Pros (0% commission). Built with Flutter, featuring an entry/splash and auth gate, a 3-tab/shell workspace (Live Jobs, Radar Map, Inbox/Chat, Profile/Settings), an Active ON/OFF toggle, KYC onboarding, NayaPay Pass wallet, Urdu RTL toggle, and light/dark theme toggle.
 
+## Test priority (reach core screens first)
+- Go directly to the **Email** tab (Phone SMS OTP is not active on Staging).
+- **Create a fresh account early** using a unique throwaway email (e.g. `anna.pro.8472@example.com` — pick any random digits), a valid dummy phone (`0300-1234567`), and a 6+ character password **before** spending turns on negative/empty validation tests.
+- Avoid pressing system Back on the root auth screen (it exits the app).
+- Once signed in, spend most of your budget testing the **core post-login screens**: Live Jobs, Radar Map, Inbox, Profile/Account Settings, Active ON/OFF toggle, KYC/Wallet layout (no real uploads/payments), Urdu (RTL), and dark mode.
+
 ## Test data & safety
 - Never use a real phone number, real CNIC, real selfie, real email, or real payment details.
 - For email/account fields, use `success+<persona>@simulator.amazonses.com` or `<persona>@example.com`.

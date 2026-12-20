@@ -6,6 +6,12 @@ This brief adapts the goal to the UstadPlace Customer app (`pk.ustadplace.app`).
 ## What the app is
 Voice-first home repair and live PKR bidding marketplace for customers. Built with Flutter, featuring an intro gate, authentication, a live `flutter_map` radar home screen with a draggable bottom sheet, trade filter chips, voice/text job posting, live technician bidding, active job tracking (4-digit Start PIN, chat, safety share), Urdu RTL toggle, and light/dark theme toggle.
 
+## Test priority (reach core screens first)
+- Go directly to the **Email** tab (Phone SMS OTP is not active on Staging).
+- **Create a fresh account early** using a unique throwaway email (e.g. `anna.test.8472@example.com` — pick any random digits) and a 6+ character password **before** spending turns on negative/empty validation tests.
+- Avoid pressing system Back on the root auth screen (it exits the app).
+- Once signed in, spend most of your budget testing the **core post-login screens**: home radar map, bottom sheet (`0.38` / `0.72` / `0.92`), trade filter chips, job posting screen, tabs, profile/settings, Urdu (RTL), and dark mode.
+
 ## Test data & safety
 - Never use a real phone number, real email, or real personal data.
 - For email/account fields, use `success+<persona>@simulator.amazonses.com` or `<persona>@example.com`.
