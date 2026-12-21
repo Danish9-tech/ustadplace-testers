@@ -53,7 +53,7 @@ case "${MODEL:-}" in
       echo "model ${MODEL} runs OpenCode: leave llm_base_url empty" >&2
       return 1
     fi
-    if [ -z "${LLM_API_KEY:-}" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+    if [ -z "${LLM_API_KEY:-}" ] && [ "${GITHUB_ACTIONS:-}" = true ] && case "${MODEL:-}" in opencode:opencode/*-free) false ;; *) true ;; esac; then
       echo "model ${MODEL} runs OpenCode, but the LLM_API_KEY secret is empty" >&2
       return 1
     fi
