@@ -40,11 +40,12 @@ jobs:
                   with urllib.request.urlopen(r, timeout=30) as resp:
                       return resp.status, json.loads(resp.read().decode() or "{}")
               except urllib.error.HTTPError as e:
-                  return e.code, {}
-              except Exception:
-                  return 0, {}
+                  body_text = e.read().decode() if e.read() else ""
+                  return e.code, {"error": body_text}
+              except Exception as e:
+                  return 0, {"error": str(e)}
 
-          st, info = req("GET", "https://openrouter.ai/api/v1/key")
+          st, info = req("GET", "https://openrouter.ai/api/v1/key", anthropic=True)
           data = info.get("data", {}) if isinstance(info, dict) else {}
           print(f"key_http_status={st}")
           fdr = data.get("free_model_daily_requests")
@@ -54,34 +55,40 @@ jobs:
               lim = fdr.get("limit")
               print(f"free_model_daily_requests: used={used} remaining={rem} limit={lim}")
           else:
-              # Fallback summary fields (never print key/label/hash)
-              safe = {k: data.get(k) for k in ("limit", "limit_remaining", "usage_daily", "is_free_tier") if k in data}
-              print(f"key_quota_summary={json.dumps(safe)}")
               rem = None
 
-          if isinstance(rem, (int, float)) and rem < 20:
-              print("STOP: remaining < 20; wait until 00:00 UTC (5:00 AM PKT) reset.")
+          if isinstance(rem, (int, float)) and rem < 30:
+              print("STOP: remaining < 30; wait until 00:00 UTC (5:00 AM PKT) reset.")
               sys.exit(0)
 
           if os.environ.get("DO_PROBE", "true").lower() != "true":
               print("probe_skipped=true")
               sys.exit(0)
 
-          for model in ["nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free"]:
-              pst, _ = req(
+          # 1×1 transparent PNG base64 (valid, avoids 400 on dimension)
+          b64_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+
+          for model in ["nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]:
+              pst, resp = req(
                   "POST",
                   "https://openrouter.ai/api/v1/messages",
                   body={
                       "model": model,
                       "max_tokens": 16,
-                      "messages": [{"role": "user", "content": "ok"}],
+                      "messages": [
+                          {"role": "user", "content": [
+                              {"type": "text", "text": "Describe this color in 2 words"},
+                              {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64_png}}
+                          ]}
+                      ],
+                      anthropic=True,
                   },
-                  anthropic=True,
               )
               print(f"probe model={model} http_status={pst}")
+              print(f"probe model={model} response={json.dumps(resp)}")
               if pst == 200:
                   print(f"WINNER={model}")
                   sys.exit(0)
 
-          print("WINNER=NONE")
+          print("WINNER=NONE (all three failed)")
           PY
