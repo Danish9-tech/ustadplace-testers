@@ -1,0 +1,111 @@
+name: Build Staging APKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Full commit SHA or branch of Danish9-tech/ustadplace"
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.app }} Staging APK
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: customer
+            dir: customer-app
+            project: ustadplace_customer
+            artifact: staging-customer-apk
+          - app: pro
+            dir: ustad-pro
+            project: ustadplace_pro
+            artifact: staging-pro-apk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Danish9-tech/ustadplace
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Configure Flutter Android project
+        working-directory: ${{ matrix.dir }}
+        run: |
+          flutter create . --org pk.ustadplace --project-name ${{ matrix.project }}
+          python3 ../scripts/configure_flutter_android.py . ${{ matrix.app }}
+          flutter pub get
+
+      - name: Build Staging Release APK (log kept private)
+        working-directory: ${{ matrix.dir }}
+        env:
+          BUILD_ARGS_SECRET: ${{ secrets.BUILD_ARGS }}
+        run: |
+          python3 - <<'PY'
+          import os, re, shlex, subprocess, sys
+
+          raw = os.environ.get("BUILD_ARGS_SECRET", "").strip()
+          if not raw:
+              print("ERROR: BUILD_ARGS secret is empty")
+              sys.exit(1)
+          if "ioyturmuiesolchebaly" in raw:
+              print("ERROR: BUILD_ARGS contains PRODUCTION ref; aborting")
+              sys.exit(1)
+
+          args = shlex.split(raw)
+          keys = []
+          for i, a in enumerate(args):
+              if a.startswith("--dart-define="):
+                  keys.append(a.split("=", 1)[1].split("=", 1)[0])
+              elif a == "--dart-define" and i + 1 < len(args):
+                  keys.append(args[i + 1].split("=", 1)[0])
+          print("dart_define_keys=" + ",".join(keys))
+          print("staging_ref_present=" + str("ogzmrnphabkmrwoecgxt" in raw).lower())
+
+          cmd = ["flutter", "build", "apk", "--release", *args]
+          with open("apk.log", "w", encoding="utf-8", errors="replace") as logf:
+              proc = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT)
+
+          if proc.returncode != 0:
+              text = open("apk.log", encoding="utf-8", errors="replace").read()
+              text = re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "***", text)
+              text = re.sub(r"sb_(publishable|secret)_[A-Za-z0-9_-]+", "***", text)
+              text = re.sub(r"(SUPABASE_ANON_KEY=)\S+", r"\1***", text)
+              tail = "\n".join(text.splitlines()[-40:])
+              print(f"ERROR: flutter build exited {proc.returncode}\n{tail}")
+              sys.exit(proc.returncode)
+          print("build_status=ok")
+          PY
+
+      - name: Encrypt APK and compute SHA-256
+        working-directory: ${{ matrix.dir }}
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: |
+          PASS="$(printf '%s' "$ARTIFACT_PASSPHRASE" | tr -d '\r\n')"
+          export PASS
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "APK=${{ matrix.app }} ref=${{ inputs.ref }} sha256=$SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p out
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$APK" -out out/app.apk.enc -pass env:PASS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.dir }}/out/
+          retention-days: 3
