@@ -3,31 +3,45 @@ name: OpenRouter quota and probe
 on:
   workflow_dispatch:
     inputs:
-      probe_models:
-        description: "Skip probe if false (check quota only)"
-        type: boolean
-        default: true
-
-permissions:
-  contents: read
+      do_probe:
+        description: "Run image probe against /api/v1/messages"
+        required: false
+        default: "true"
 
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - name: Check OpenRouter free quota and probe vision models
+      - name: Check OpenRouter free quota and probe vision models (image)
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          DO_PROBE: ${{ inputs.probe_models }}
+          DO_PROBE: ${{ github.event.inputs.do_probe || 'true' }}
         run: |
           python3 - <<'PY'
-          import json, os, sys, urllib.error, urllib.request
+          import base64, json, os, struct, sys, urllib.error, urllib.request, zlib
 
           key = os.environ.get("LLM_API_KEY", "").strip()
           if not key:
               print("ERROR: LLM_API_KEY secret is empty")
               sys.exit(1)
+
+          def make_png_b64(w=64, h=64, rgb=(0, 128, 255)):
+              def chunk(tag, data):
+                  return (
+                      struct.pack(">I", len(data))
+                      + tag
+                      + data
+                      + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+                  )
+              raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+              ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+              png = (
+                  b"\x89PNG\r\n\x1a\n"
+                  + chunk(b"IHDR", ihdr)
+                  + chunk(b"IDAT", zlib.compress(raw))
+                  + chunk(b"IEND", b"")
+              )
+              return base64.b64encode(png).decode("ascii")
 
           def req(method, url, body=None, anthropic=False):
               headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -37,24 +51,26 @@ jobs:
               data = json.dumps(body).encode() if body is not None else None
               r = urllib.request.Request(url, data=data, headers=headers, method=method)
               try:
-                  with urllib.request.urlopen(r, timeout=30) as resp:
-                      return resp.status, json.loads(resp.read().decode() or "{}")
+                  with urllib.request.urlopen(r, timeout=45) as resp:
+                      return resp.status, json.loads(resp.read().decode() or "{}"), ""
               except urllib.error.HTTPError as e:
-                  body_text = e.read().decode() if e.read() else ""
-                  return e.code, {"error": body_text}
+                  err = e.read().decode("utf-8", errors="replace").replace("\n", " ").replace("\r", " ")[:400]
+                  return e.code, {}, err
               except Exception as e:
-                  return 0, {"error": str(e)}
+                  return 0, {}, str(e)[:200]
 
-          st, info = req("GET", "https://openrouter.ai/api/v1/key", anthropic=True)
+          st, info, err = req("GET", "https://openrouter.ai/api/v1/key")
           data = info.get("data", {}) if isinstance(info, dict) else {}
           print(f"key_http_status={st}")
+          if err:
+              print(f"key_error={err}")
           fdr = data.get("free_model_daily_requests")
           if isinstance(fdr, dict):
-              used = fdr.get("used")
+              print(f"free_model_daily_requests: used={fdr.get('used')} remaining={fdr.get('remaining')} limit={fdr.get('limit')}")
               rem = fdr.get("remaining")
-              lim = fdr.get("limit")
-              print(f"free_model_daily_requests: used={used} remaining={rem} limit={lim}")
           else:
+              safe = {k: data.get(k) for k in ("limit", "limit_remaining", "usage_daily", "is_free_tier") if k in data}
+              print(f"key_quota_summary={json.dumps(safe)}")
               rem = None
 
           if isinstance(rem, (int, float)) and rem < 30:
@@ -65,30 +81,43 @@ jobs:
               print("probe_skipped=true")
               sys.exit(0)
 
-          # 1×1 transparent PNG base64 (valid, avoids 400 on dimension)
-          b64_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
-
-          for model in ["nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]:
-              pst, resp = req(
+          img_b64 = make_png_b64()
+          models = [
+              "nvidia/nemotron-3.5-super-vl:free",
+              "google/gemma-4-31b-it:free",
+              "google/gemma-4-26b-a4b-it:free",
+          ]
+          for model in models:
+              pst, resp, perr = req(
                   "POST",
                   "https://openrouter.ai/api/v1/messages",
                   body={
                       "model": model,
                       "max_tokens": 16,
                       "messages": [
-                          {"role": "user", "content": [
-                              {"type": "text", "text": "Describe this color in 2 words"},
-                              {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64_png}}
-                          ]}
+                          {
+                              "role": "user",
+                              "content": [
+                                  {
+                                      "type": "image",
+                                      "source": {
+                                          "type": "base64",
+                                          "media_type": "image/png",
+                                          "data": img_b64,
+                                      },
+                                  },
+                                  {"type": "text", "text": "Describe this color in 2 words"},
+                              ],
+                          }
                       ],
-                      anthropic=True,
                   },
+                  anthropic=True,
               )
-              print(f"probe model={model} http_status={pst}")
-              print(f"probe model={model} response={json.dumps(resp)}")
               if pst == 200:
+                  print(f"probe model={model} http_status=200 served_model={resp.get('model', '')}")
                   print(f"WINNER={model}")
                   sys.exit(0)
+              print(f"probe model={model} http_status={pst} error={perr}")
 
-          print("WINNER=NONE (all three failed)")
+          print("WINNER=NONE")
           PY
